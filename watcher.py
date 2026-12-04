@@ -34,61 +34,64 @@ def state_from(html):
     except Exception:
         return None
 
+def venuish(n):
+    if any("venue" in k.lower() for k in n):
+        return True
+    return any(isinstance(v, dict) and any("venue" in k.lower() for k in v)
+               for v in n.values())
+
 def label(node, depth=2):
-    if depth < 0:
+    if not isinstance(node, dict) or depth < 0:
         return None
-    if isinstance(node, dict):
-        for v in node.values():
-            if isinstance(v, str):
-                low = v.lower()
-                for k, n in THEATRES.items():
-                    if k in low:
-                        return n
-        for v in node.values():
-            if isinstance(v, (dict, list)):
-                r = label(v, depth - 1)
-                if r:
-                    return r
-    elif isinstance(node, list):
-        for v in node[:20]:
+    for v in node.values():
+        if isinstance(v, str):
+            low = v.lower()
+            for k, n in THEATRES.items():
+                if k in low:
+                    return n
+    for v in node.values():
+        if isinstance(v, dict):
             r = label(v, depth - 1)
             if r:
                 return r
     return None
 
-def walk(node, venue, out, sample):
+def brief(n):
+    return {k: (v[:50] if isinstance(v, str) else type(v).__name__)
+            for k, v in list(n.items())[:10]}
+
+def walk(node, venue, out, dbg, anc):
     if isinstance(node, dict):
         v = venue
-        if "venueCode" in node or "venueName" in node:
+        if venuish(node):
             lab = label(node)
             if lab:
                 v = lab
-            elif "venueName" in node:
-                v = "other"
         st = node.get("showTime")
-        if st and not isinstance(st, (dict, list)):
-            if not sample:
-                sample.append(json.dumps(node)[:1200])
-            if v not in (None, "other"):
-                sid = str(node.get("sessionId", ""))
-                status = str(node.get("availStatus", node.get("availability", "?")))
-                out[f"{v}|{str(st).upper()}|{sid}"] = status
+        if isinstance(st, str) and "sessionId" in node:
+            if not dbg:
+                dbg.append(json.dumps([brief(a) for a in anc[-4:]])[:1800])
+            if v:
+                key = f"{v}|{st.upper()}|{node['sessionId']}"
+                out[key] = [str(node.get("availStatus", "?")),
+                            str(node.get("attributes", ""))[:30]]
         for x in node.values():
-            walk(x, v, out, sample)
+            walk(x, v, out, dbg, anc + [node])
     elif isinstance(node, list):
         for x in node:
-            walk(x, venue, out, sample)
+            walk(x, venue, out, dbg, anc)
 
 old = {}
 if os.path.exists(STATE):
     try:
-        old = json.load(open(STATE))
+        raw = json.load(open(STATE))
+        if raw.get("_v") == 2:
+            old = {k: v for k, v in raw.items() if isinstance(v, dict)}
     except Exception:
         old = {}
-old = {k: v for k, v in old.items() if isinstance(v, dict)}
 
-new, alerts, summary, fresh = {}, [], [], False
-total, last_sample, last_keys = 0, [], None
+new, alerts, summary, fresh = {"_v": 2}, [], [], False
+total, dbg_all = 0, []
 
 for d in DATES:
     k = d.isoformat()
@@ -98,20 +101,23 @@ for d in DATES:
             new[k] = old[k]
         summary.append(f"{d:%a %d %b}: could not read page")
         continue
-    shows, sample = {}, []
-    walk(st, None, shows, sample)
-    last_sample = last_sample or sample
-    last_keys = list(st.keys())[:15] if isinstance(st, dict) else type(st).__name__
+    shows, dbg = {}, []
+    walk(st, None, shows, dbg, [])
+    dbg_all += dbg
+    if not shows and old.get(k):
+        new[k] = old[k]
+        summary.append(f"{d:%a %d %b}: nothing parsed, kept previous")
+        continue
     total += len(shows)
-    counts = Counter(s.split("|", 2)[0] for s in shows)
+    counts = Counter(s.split("|")[0] for s in shows)
     summary.append(f"{d:%a %d %b}: " + (", ".join(f"{a} {b}" for a, b in counts.items()) or "no shows yet"))
     if k in old:
-        for s, status in sorted(shows.items()):
+        for s, val in sorted(shows.items()):
             v, t, _ = s.split("|", 2)
             if s not in old[k]:
-                alerts.append(f"NEW: {v} - {d:%a %d %b} - {t}")
-            elif old[k][s] != status:
-                alerts.append(f"CHANGED: {v} - {d:%a %d %b} - {t} (status {old[k][s]} -> {status})")
+                alerts.append(f"NEW: {v} - {d:%a %d %b} - {t} {val[1]}")
+            elif old[k][s][0] != val[0]:
+                alerts.append(f"CHANGED: {v} - {d:%a %d %b} - {t} (status {old[k][s][0]} -> {val[0]})")
     else:
         fresh = True
     new[k] = shows
@@ -120,7 +126,7 @@ json.dump(new, open(STATE, "w"), indent=1)
 print("\n".join(summary))
 if fresh:
     notify("Watching Dec 16-18", "\n".join(summary))
-    if total == 0:
-        notify("parse debug", f"keys={last_keys}\nsample={last_sample}")
+    if total == 0 and dbg_all:
+        notify("parse debug 2", dbg_all[0])
 elif alerts:
     notify(f"{len(alerts)} show update(s)", "\n".join(alerts))
