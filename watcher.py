@@ -4,7 +4,7 @@ from bs4 import BeautifulSoup
 
 THEATRES = {"prasads": "Prasads", "amb cinemas": "AMB Gachibowli",
             "art cinemas": "ART Vanasthalipuram", "allu cinemas": "ALLU Kokapet"}
-DAYS = int(os.environ.get("DAYS", "3"))
+DATES = [datetime.date(2026, 12, d) for d in (16, 17, 18)]
 URL = os.environ["MOVIE_URL"].strip()
 TOPIC = os.environ["NTFY_TOPIC"]
 KEY = os.environ["SCRAPERAPI_KEY"]
@@ -54,31 +54,27 @@ def get_day(d):
             return shows
     return None
 
-ist = datetime.datetime.utcnow() + datetime.timedelta(hours=5, minutes=30)
-today = ist.date()
-old = json.load(open(STATE)) if os.path.exists(STATE) else None
-new = {k: v for k, v in (old or {}).items() if k >= today.isoformat()}
-alerts, summary = [], []
+old = json.load(open(STATE)) if os.path.exists(STATE) else {}
+new, alerts, summary, fresh = {}, [], [], False
 
-for i in range(DAYS):
-    d = today + datetime.timedelta(days=i)
+for d in DATES:
     k = d.isoformat()
     shows = get_day(d)
     if shows is None:
-        new.setdefault(k, [])
-        summary.append(f"{d:%a %d %b}: no shows found")
-        continue
+        shows = set(old.get(k, []))
     counts = Counter(s.split("|")[0] for s in shows)
-    summary.append(f"{d:%a %d %b}: " + (", ".join(f"{a} {b}" for a, b in counts.items()) or "none"))
-    if old is not None and k in old:
+    summary.append(f"{d:%a %d %b}: " + (", ".join(f"{a} {b}" for a, b in counts.items()) or "no shows yet"))
+    if k in old:
         for s in sorted(shows - set(old[k])):
             v, t = s.split("|")
             alerts.append(f"{v} - {d:%a %d %b} - {t}")
+    else:
+        fresh = True
     new[k] = sorted(shows)
 
 json.dump(new, open(STATE, "w"), indent=1)
 print("\n".join(summary))
-if old is None:
-    notify("Watcher started", "\n".join(summary))
+if fresh:
+    notify("Watching Dec 16-18", "\n".join(summary))
 elif alerts:
     notify(f"{len(alerts)} new show(s)", "\n".join(alerts))
